@@ -37,3 +37,18 @@ output "cluster_name" {
 output "vpc_id" {
   value = module.vpc.vpc_id
 }
+
+module "lbc_pod_identity" {
+  source = "git::https://github.com/terraform-aws-modules/terraform-aws-eks-pod-identity.git?ref=9490aae5622a5ffbb3f7cb8fadecc9e5e9b76697" # v2.11.0（釘 commit SHA）
+
+  name                            = "aws-lbc"
+  attach_aws_lb_controller_policy = true
+
+  associations = {
+    this = {
+      cluster_name    = module.eks.cluster_name
+      namespace       = "kube-system"
+      service_account = "aws-load-balancer-controller"
+    }
+  }
+}
