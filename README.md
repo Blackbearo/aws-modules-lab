@@ -60,6 +60,10 @@ flowchart TB
 | `terraform-apply` | 手動 + 輸入 `apply` | 建立 / 更新資源 |
 | `terraform-destroy` | 手動 + 輸入 `destroy-dev` | 銷毀環境 |
 
+dev 環境由 pipeline 部署成功（2026-11-20，約 6 分鐘）：
+
+![terraform-apply 執行結果](docs/images/terraform-apply.png)
+
 **憑證採 OIDC 短期換發。** GitHub Actions 執行時向 AWS 出示由 GitHub 簽發的身分憑證，換取一小時後自動失效的臨時憑證。AWS 端以 trust policy 限定僅特定 repo 的特定觸發事件可換發，因此 CI 環境中不存在任何可長期使用的 AWS 金鑰。
 
 **安全掃描具阻擋力，而非僅供參考。** Trivy 與 Checkov 於 plan 階段掃描 `.tf` 檔，HIGH/CRITICAL 未處理即無法 merge。每一項豁免皆於程式碼中以註解記錄規則 ID 與理由，區分「刻意的成本取捨」與「尚未處理的疏漏」。
