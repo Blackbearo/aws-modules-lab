@@ -984,7 +984,7 @@ git status --short          # 先確認清單，再 add
 推送前掃描敏感值：
 
 ```bash
-grep -rn "575005867578" --include="*.tf*" .    # AWS 帳號 ID
+grep -rn "<AWS_ACCOUNT_ID>" --include="*.tf*" .    # AWS 帳號 ID
 grep -rn "password" --include="*.tf" .          # 應只有變數宣告與 var. 引用
 ```
 
@@ -1131,7 +1131,7 @@ terraform plan -target=module.web_tier
 | AWS provider `~> 5.0` → `~> 6.0`（plan 0 change） | 完成 |
 | GitHub Actions plan / apply / destroy（OIDC） | 完成 |
 | vpc `enable_nat` 開關（`count`，dev 不開）與 subnet `kubernetes.io` tag | 完成 |
-| `environments/eks/` | 進行中 |
+| `environments/eks/`（EKS、Pod Identity、ALB 對外，驗證後 destroy） | 完成 |
 
 ### 後續可擴充項目
 
@@ -1140,5 +1140,5 @@ terraform plan -target=module.web_tier
 - bastion EC2 本體（目前僅建立 SG，尚無跳板機可 SSH 進 private subnet）
 - RDS 等高費用資源的 `count` 開關
 - IAM 權限分級
-- GitLab CI 自動 plan / apply
+- 移植至 GitLab CI
 - SSM Session Manager 取代跳板機

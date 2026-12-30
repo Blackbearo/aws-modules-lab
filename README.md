@@ -1,31 +1,42 @@
 # AWS 三層式架構 IaC
 
-以 Terraform 建立可重複部署的 AWS 三層式架構，並透過 GitHub Actions 完成從變更審查到套用的完整流程。所有基礎設施變更皆經 PR 自動驗證、安全掃描與人工確認後由 pipeline 執行，本機與 CI 環境皆不存放任何長期 AWS 金鑰。
+以 Terraform 建立可重複部署的 AWS 三層式架構，並透過 GitHub Actions 完成從變更審查到套用的完整流程。dev 環境的變更皆經 PR 自動驗證、安全掃描與人工核准後由 pipeline 執行，CI 以 OIDC 換發短期憑證，不存放長期 AWS 金鑰。
+
+另含 EKS 環境，搭配 [k8s-gitops-lab](https://github.com/Blackbearo/k8s-gitops-lab) 以 ArgoCD 部署應用程式。
+
+> 個人學習專案。環境為控制費用，驗證後即銷毀，平時不在線上。
 
 ---
 
 ## 架構
 
-```
-                Internet
-                    │
-                    ▼
-        ┌───────────────────────┐
-        │  ALB（public subnet） │  ← 唯一對外開放的一層（80）
-        └───────────┬───────────┘
-                    ▼
-        ┌───────────────────────┐
-        │ Tomcat / ASG          │  ← 8080 只接受 ALB 的 SG
-        │（private subnet）     │     無公網 IP
-        └───────────┬───────────┘
-                    ▼
-        ┌───────────────────────┐
-        │ RDS PostgreSQL        │  ← 5432 只接受 app 層的 SG
-        │（private subnet）     │     靜態加密
-        └───────────────────────┘
+```mermaid
+flowchart TB
+  U((Internet)) -->|HTTP 80| ALB
+  subgraph VPC[VPC：跨 2 個可用區]
+    subgraph PUB[public subnet]
+      ALB[ALB]
+    end
+    subgraph PRI[private subnet：無公網 IP]
+      ASG[Tomcat / Auto Scaling Group]
+      RDS[(RDS PostgreSQL<br>靜態加密)]
+    end
+  end
+  ALB -->|8080，只接受 ALB 的 SG| ASG
+  ASG -->|5432，只接受 app 的 SG| RDS
+  VPC -.->|Flow Logs| CW[CloudWatch Logs]
 ```
 
 跨兩個可用區（ap-northeast-1a / 1c）部署，ALB 負責流量分配與健康檢查，ASG 依 CPU 使用率自動擴縮。全域啟用 VPC Flow Logs，預設 Security Group 規則清空。
+
+### 環境
+
+| 目錄 | 內容 | 執行方式 | 驗證結果 |
+|------|------|----------|----------|
+| `environments/dev` | 三層式架構 | GitHub Actions | apply 後 ALB 回應 `Tomcat OK`，再 destroy |
+| `environments/staging` | 同 dev 的 module，換參數與 state key | 本機 | 29 個資源 apply / destroy |
+| `environments/eks` | VPC（開啟 NAT）、EKS、LB Controller 的 Pod Identity | 本機 | 2 個 node Ready，ArgoCD 同步並經 ALB 對外 |
+| `bootstrap` | state bucket、OIDC provider、CI role | 本機 | 既有資源 import 後 plan 無變更 |
 
 ---
 
@@ -38,7 +49,7 @@
    ├─ Trivy + Checkov 安全掃描（不通過即擋住 merge）
    └─ terraform plan，結果自動貼回 PR
         ↓ 全綠才能 merge
-   手動觸發 + 輸入確認字串
+   手動觸發 + 輸入確認字串 + 指定人員核准（限 main）
         ↓
    pipeline 執行 apply / destroy
 ```
@@ -75,6 +86,18 @@
 
 State 存放於 S3 並啟用版本控制與加密，透過 S3 native locking 防止同時 apply 造成 state 損毀。團隊成員只需 clone repo 即可接上同一份 state，無須手動傳遞檔案。
 
+**管理 CI 權限的資源不交給 CI**
+
+State bucket、OIDC provider 與 CI role 由獨立的 `bootstrap/` 管理，只在本機執行，並設定 `prevent_destroy`，避免 pipeline 修改自己的權限。plan role 僅限 PR 使用；apply role 僅限 `dev` environment 使用，可操作的 IAM role 限定為 Flow Logs 專用。
+
+**重構不重建資源**
+
+module 改名以 `moved` 區塊處理，只變更 state 位址；AWS provider 由 5.x 升級至 6.x 時同樣確認 plan 無變更。
+
+**供應鏈控管**
+
+GitHub Action 與外部 Terraform module 皆釘選至 commit SHA。
+
 **參數與機密分離**
 
 CIDR、規格、AMI ID 等屬架構設定，納入版控以維持單一真實來源；資料庫密碼隔離於 `secrets.auto.tfvars` 不進版控，CI 端則以 GitHub Secret 注入。
@@ -96,6 +119,9 @@ terraform/
     database/           RDS、DB subnet group、SG
   environments/
     dev/                呼叫 module 並帶入 dev 參數
+    staging/            同 dev，換參數與 state key
+    eks/                VPC（開啟 NAT）與 EKS
+  bootstrap/            state bucket、OIDC、CI role（不經 CI）
 
 docs/                   設計、實作與決策紀錄
 ```
@@ -113,9 +139,11 @@ git commit -am "feat: your change"
 git push -u origin feat/your-change
 ```
 
-開 PR 後 CI 自動執行驗證與掃描，plan 結果會貼回 PR。確認無誤後 merge，再至 **Actions → terraform-apply → Run workflow**，於 `confirm` 欄位輸入 `apply` 執行。
+開 PR 後 CI 自動執行驗證與掃描，plan 結果會貼回 PR。確認無誤後 merge，再至 **Actions → terraform-apply → Run workflow**，於 `confirm` 欄位輸入 `apply` 並核准後執行。
 
-銷毀環境：**Actions → terraform-destroy → Run workflow**，輸入 `destroy-dev`。
+銷毀環境：**Actions → terraform-destroy → Run workflow**，輸入 `destroy-dev` 並核准。
+
+CI 需要的設定：Variable `AWS_ACCOUNT_ID`、Secret `DB_PASSWORD`、Environment `dev`。
 
 ### 本機驗證
 
@@ -132,21 +160,28 @@ checkov -d terraform/ --framework terraform --compact --quiet
 
 ## 技術棧
 
-Terraform · AWS（VPC / EC2 / ALB / Auto Scaling / RDS / S3 / IAM / CloudWatch）· GitHub Actions · OIDC · Trivy · Checkov · PostgreSQL · Tomcat
+Terraform · AWS（VPC / EC2 / ALB / Auto Scaling / RDS / EKS / S3 / IAM / CloudWatch）· GitHub Actions · OIDC · Trivy · Checkov · PostgreSQL · Tomcat
+
+---
+
+## 踩坑紀錄
+
+| 問題 | 原因 | 處理 |
+|------|------|------|
+| `AssumeRoleWithWebIdentity` 被拒 | OIDC `sub` 已改為含 owner / repo 數字 ID 的格式 | 印出實際 `sub`，以 `StringEquals` 完整比對 |
+| 重新 apply 時 log group 已存在 | destroy 後 Flow Logs 仍寫入，AWS 自動重建 log group | 數分鐘後再查一次並刪除 |
+| Security Group 無法刪除 | 修改 `description` 會觸發重建，但仍被其他 SG 引用 | plan 出現 `forces replacement` 時先停下確認 |
+| EKS 環境拆除後可能殘留 ALB | ALB 由叢集內的 LB Controller 建立，不在 Terraform state | 先由 Git 關閉 Ingress，確認 ALB 消失再 destroy |
 
 ---
 
 ## 後續規劃
 
-- **Drift detection**：排程執行 `plan -detailed-exitcode`，偵測到與 state 不一致即自動開立 issue
-- **SSM Session Manager**：取代跳板機，完全關閉對外 SSH 埠並取得完整操作稽核紀錄
+- **Drift detection**：排程執行 `plan -detailed-exitcode`，偵測到差異即自動開立 issue
+- **SSM Session Manager**：取代跳板機，取得完整操作稽核紀錄
 - **Secrets Manager**：資料庫密碼改由 AWS Secrets Manager 管理，不再經過 CI
-- **IAM 與 OIDC 資源納入 Terraform**：置於獨立的 `bootstrap/` 目錄
-- **擴充 staging / prod 環境**：結構已預留，僅需調整參數
 - **ALB HTTPS**：需 ACM 憑證與網域
-- **收窄 IAM 權限**：依 Access Advisor 與 CloudTrail 實際使用紀錄取代目前較寬的受管 policy
-- **GitHub Action 釘選至 commit SHA**：避免第三方 action 遭竄改造成供應鏈風險
-- **移植至 GitLab CI**：概念相同，改以 `id_tokens` 換發憑證、`when: manual` 作為人工閘門
+- **收窄 IAM 權限**：apply role 仍使用 `PowerUserAccess`，依 CloudTrail 實際使用紀錄收窄
 
 ---
 
