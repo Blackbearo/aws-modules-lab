@@ -9,12 +9,12 @@
 | Repo | `Blackbearo/aws-modules-lab`（public） |
 | 工作機 | AWS（OL10.2） |
 | AWS provider | `~> 6.0`（dev 鎖 6.73.0） |
-| AWS 帳號 | `575005867578` |
+| AWS 帳號 | `<AWS_ACCOUNT_ID>` |
 | Region | `ap-northeast-1` |
 | State bucket | `luke-tfstate-2026` |
 | Terraform | 1.10.5 |
-| plan role | `arn:aws:iam::575005867578:role/gh-terraform-plan` |
-| apply role | `arn:aws:iam::575005867578:role/gh-terraform-apply` |
+| plan role | `arn:aws:iam::<AWS_ACCOUNT_ID>:role/gh-terraform-plan` |
+| apply role | `arn:aws:iam::<AWS_ACCOUNT_ID>:role/gh-terraform-apply` |
 | OIDC sub（plan） | `repo:Blackbearo@212666090/aws-modules-lab@1314821300:pull_request` |
 | OIDC sub（apply） | `repo:Blackbearo@212666090/aws-modules-lab@1314821300:environment:dev` |
 
@@ -27,7 +27,7 @@
 | 2 | plan pipeline | ✅ |
 | 3 | 安全掃描（Trivy + Checkov） | ✅ Failed 33→0 |
 | 4 | apply / destroy pipeline | ✅ ALB 回 200 |
-| 5 | 後續強化（bootstrap、staging、釘 SHA、轉 public） | 🔄 drift detection 未做 |
+| 5 | 後續強化（bootstrap、staging、EKS、釘 SHA、轉 public） | 🔄 drift detection 未做 |
 
 ---
 
@@ -44,7 +44,8 @@
 | Checkov 過了但 Trivy 還是紅 | 兩者豁免語法不通用 | Checkov 用 `# checkov:skip=ID:理由`（區塊內），Trivy 用 `#trivy:ignore:ID 理由`（區塊上一行） |
 | skip 寫了沒生效 | 寫在錯的資源上 | 看報告的 `FAILED for resource:` 指向誰就寫在誰身上 |
 | Environment 沒有 Required reviewers 選項 | GitHub 方案限制 | Free/Pro/Team 的 private repo 都沒有；已轉 public 並開啟 |
-| branch protection 說不會生效 | 同上 | 轉 public 後生效 || PR 永遠 merge 不了 | 勾了 `Require approvals` | 一個人不能核准自己的 PR，**不要勾** |
+| branch protection 說不會生效 | 同上 | 轉 public 後生效 |
+| PR 永遠 merge 不了 | 勾了 `Require approvals` | 一個人不能核准自己的 PR，**不要勾** |
 | `terraform fmt` 本機過 CI 沒過 | `-chdir` 只掃該目錄 | 在 **repo 根目錄**跑 |
 | inline policy 建到獨立 policy 去了 | 從 `policy` 選單進去 | 要從 **role 詳細頁 → license 分頁 → New license ▾** 進 |
 | 找不到 Run workflow 按鈕 | `workflow_dispatch` 只在 main 出現 | 先 merge 進 main |
@@ -80,6 +81,8 @@
 # 階段 0：CI 前整備
 
 ## 0-1 設 GitHub Secret
+
+另於 Settings → Secrets and variables → Actions → Variables 新增 `AWS_ACCOUNT_ID`（workflow 組 role ARN 用）。
 
 `secrets.auto.tfvars` 被 gitignore 擋著，CI 拿不到，要另外給。
 
@@ -188,7 +191,7 @@ JSON 全部刪掉，貼入：
     {
       "Effect": "Allow",
       "Principal": {
-        "Federated": "arn:aws:iam::575005867578:oidc-provider/token.actions.githubusercontent.com"
+        "Federated": "arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
       },
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
@@ -316,7 +319,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: arn:aws:iam::575005867578:role/gh-terraform-plan
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/gh-terraform-plan
           aws-region: ap-northeast-1
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -1023,7 +1026,7 @@ Step 1: 選「Customized Trust Policy」
     {
       "Effect": "Allow",
       "Principal": {
-        "Federated": "arn:aws:iam::575005867578:oidc-provider/token.actions.githubusercontent.com"
+        "Federated": "arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com"
       },
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {
@@ -1052,6 +1055,8 @@ Step 3: Character Name = gh-terraform-apply → Create a character
 ## 4-2 補 inline policy
 
 `PowerUserAccess` 不含 IAM，但 VPC Flow Logs 要建 IAM role。
+
+> 下方為初次手動建立的版本；現行權限已收窄至 `*-vpc-flow-logs-role`，以 `terraform/bootstrap/iam.tf` 為準。
 
 ```
 點進 gh-terraform-apply →「license」分頁
@@ -1097,7 +1102,7 @@ Step 3: Character Name = gh-terraform-apply → Create a character
 
 ```bash
 aws iam list-policies --scope Local --query "Policies[].{Name:PolicyName,Arn:Arn}" --output table
-aws iam delete-policy --policy-arn arn:aws:iam::575005867578:policy/tfapply-dev-access
+aws iam delete-policy --policy-arn arn:aws:iam::<AWS_ACCOUNT_ID>:policy/tfapply-dev-access
 ```
 
 ## 4-3 建 GitHub Environment
@@ -1160,7 +1165,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: arn:aws:iam::575005867578:role/gh-terraform-apply
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/gh-terraform-apply
           aws-region: ap-northeast-1
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -1219,7 +1224,7 @@ jobs:
 
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: arn:aws:iam::575005867578:role/gh-terraform-apply
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/gh-terraform-apply
           aws-region: ap-northeast-1
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -1314,7 +1319,7 @@ IAM → IAM users → luke →「Security Certificates」分頁
 | action 釘 commit SHA | `@master` 最危險，trivy-action 曾遭供應鏈攻擊；SHA 後註解版本 | ✅ |
 | action 升 Node 24 | checkout v7.0.1、aws v6.3.0、setup-terraform v4.0.1、github-script v8.0.0 | ✅ |
 | 轉 public + Required reviewers | 先掃 Git 歷史無機敏值 | ✅ |
-| EKS 環境 | `environments/eks`（社群 EKS module v21、vpc `enable_nat`），本機 apply | 🔄 |
+| EKS 環境 | `environments/eks`（社群 EKS module v21、vpc `enable_nat`），本機 apply；LB Controller 權限用 Pod Identity，已驗證 ALB 對外 | ✅ |
 | Drift detection | 排程跑 `terraform plan -detailed-exitcode`，有差異就開 issue | ⬜ |
 | SSM Session Manager | 不開 22 port，走 AWS API 進去，自帶稽核 log | ⬜ |
 | Secrets Manager | 密碼不經過 CI | ⬜ |
